@@ -12,6 +12,7 @@
 import argparse, json, os, re, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+SKILL = os.path.normpath(os.path.join(HERE, ".."))
 _cand = [os.path.normpath(os.path.join(HERE, "..", "models")), "/workspace/models"]
 MODELS = next((c for c in _cand if os.path.isdir(c)), _cand[0])
 LOG = os.path.join(HERE, "..", ".wip", "autopilot.log")
@@ -150,10 +151,18 @@ def run_detect(st, segs=None):
 # ---------- 改写 ----------
 def rewrite_one(st, s, level, temp, srv=None):
     pf = os.path.join(st["workdir"], "profile.json")
-    env = {"AIGC_LLAMA_SERVER": f"http://127.0.0.1:{srv['port']}"} if srv else None
+    pr = st.get("profile") or {}
+    chain = [m for m in (pr.get("model_chain") or [pr.get("gguf")]) if m]
+    if not chain:
+        raise RuntimeError("no rewrite model in chain")
+    # 三级级联：R1=main 草稿，R2=target(按硬件)，R3+=12B 无条件兜底
+    model = chain[min(s.get("tries", 0), len(chain) - 1)]
+    use_srv = bool(srv) and model == pr.get("gguf")
+    env = {"AIGC_LLAMA_SERVER": f"http://127.0.0.1:{srv['port']}"} if use_srv else None
     out = sh_json([sys.executable, os.path.join(HERE, "rewriter.py"),
                    "--text", s["cur"], "--instruction", level,
-                   "--temperature", str(temp), "--profile-file", pf], env=env)
+                   "--profile-file", pf,
+                   "--model", model], env=env)  # 温度由 rewriter 按模型族自定（官方标定值）
     new = out.get("rewritten", "")
     if not new or out.get("error"):
         raise RuntimeError(f"rewriter failed: {str(out.get('error'))[:200]}")

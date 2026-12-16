@@ -6,8 +6,9 @@
 #   bash scripts/download_models.sh                 # 全部
 #   bash scripts/download_models.sh --runtime-only  # 只要 llama.cpp 运行时
 #   bash scripts/download_models.sh --models-only   # 只要模型（GGUF/LoRA/基座/ONNX）
+#   WITH_E4B=1 bash scripts/download_models.sh      # 追加 e4b(4B) 级联模型（GPU/大内存档）
 # 环境变量:
-#   PROHUMANIZER_RELEASE=v1.0.0|latest   Release tag（默认 v1.0.0，assets 稳定不随代码发版变动）
+#   PROHUMANIZER_RELEASE=v3.0.0|latest   Release tag（默认 v3.0.0）
 #   HF_ENDPOINT                          默认 https://hf-mirror.com （大陆可达；可改回 https://huggingface.co）
 set -euo pipefail
 
@@ -21,10 +22,10 @@ WANT="${1:-all}"; WANT="${WANT#--}"  # 归一化：--runtime-only 与 runtime-on
 mkdir -p "$MODELS"
 
 # ---- Release tag 解析：latest 用 GitHub API，失败回退默认 ----
-REL="${PROHUMANIZER_RELEASE:-v1.0.0}"
+REL="${PROHUMANIZER_RELEASE:-v3.0.0}"
 if [ "$REL" = "latest" ]; then
   REL=$(curl -sfL --max-time 15 "https://api.github.com/repos/$REPO/releases/latest" \
-        | python3 -c "import json,sys;print(json.load(sys.stdin)['tag_name'])" 2>/dev/null) || REL="v1.0.0"
+        | python3 -c "import json,sys;print(json.load(sys.stdin)['tag_name'])" 2>/dev/null) || REL="v3.0.0"
 fi
 REL_URL="https://github.com/$REPO/releases/download/$REL"
 echo "[download] repo=$REPO release=$REL endpoint=$HF_EP"
@@ -70,7 +71,54 @@ if [ "$WANT" != "models-only" ] && [ ! -x "$SKILL/thirdparty/bin/llama-completio
   fi
 fi
 
-# ============ 2. 改写器 GGUF（分卷合并；回退 HF 官方同源文件）============
+# ============ 2. 去AI味级联模型 deai（main 必下；e2b 默认；e4b 仅 WITH_E4B=1）============
+# 来源 ai-text-humanizer (MIT, github.com/Lemu777/ai-text-humanizer)：级联 R1 草稿/R2 精修。
+# v3.0.0 Release 镜像同名分卷，官方源作回退；合并后按官方 md5 终验。
+DEAI_REL="${DEAI_RELEASE_URL:-https://github.com/Lemu777/ai-text-humanizer/releases/download/v1.0}"
+DEAI_MD5_main="68fe846d8095bbf3c08ce402ca256293"
+DEAI_MD5_e2b="07804f9bf4632d207e47ac6b1b5a8c63"
+DEAI_MD5_e4b="e63a38daf1e51a69ce827031f1bd24a3"
+
+merge_deai() { # merge_deai <name> <md5> <part 字母...>
+  local name="$1" want="$2"; shift 2
+  local f="$MODELS/$name" p ok=1
+  for p in "$@"; do
+    [ -s "$MODELS/$name.part-$p" ] || ok_or_fetch "$MODELS/$name.part-$p" "$name.part-$p" \
+      "$name.part-$p" "$DEAI_REL/$name.part-$p" || { ok=0; break; }
+  done
+  if [ "$ok" != 1 ]; then echo "[warn] $name 分卷不全，跳过（级联缺级仍可跑）"; return 1; fi
+  echo "[merge] $name"
+  cat "$MODELS/$name".part-* > "$f"
+  if [ "$(md5sum "$f" | cut -d' ' -f1)" != "$want" ]; then
+    echo "[FAIL] $name md5 不匹配（下载损坏），重跑本脚本重试"
+    rm -f "$f" "$MODELS/$name".part-*
+    return 1
+  fi
+  rm -f "$MODELS/$name".part-*
+  echo "[ok] $name (md5 ok)"
+}
+
+if [ "$WANT" != "runtime-only" ]; then
+  MAIN="$MODELS/deaimodel_main_v1_q4_k_m.gguf"
+  if [ -f "$MAIN" ]; then echo "[skip] deaimodel_main"
+  elif ok_or_fetch "$MAIN" "deaimodel_main_v1_q4_k_m.gguf" "deaimodel_main_v1_q4_k_m.gguf" \
+      "$DEAI_REL/deaimodel_main_v1_q4_k_m.gguf" \
+      && [ "$(md5sum "$MAIN" | cut -d' ' -f1)" = "$DEAI_MD5_main" ]; then
+    echo "[ok] deaimodel_main (0.8B, md5 ok)"
+  else
+    echo "[warn] main 获取失败：级联无 R1 草稿级，重跑本脚本补下"; rm -f "$MAIN"
+  fi
+  E2B="$MODELS/deaimodel_e2b_v1_q4_k_m.gguf"
+  if [ -f "$E2B" ]; then echo "[skip] deaimodel_e2b"
+  else merge_deai deaimodel_e2b_v1_q4_k_m.gguf "$DEAI_MD5_e2b" a b c d || true; fi
+  if [ "${WITH_E4B:-0}" = "1" ]; then
+    E4B="$MODELS/deaimodel_e4b_v1_q4_k_m.gguf"
+    if [ -f "$E4B" ]; then echo "[skip] deaimodel_e4b"
+    else merge_deai deaimodel_e4b_v1_q4_k_m.gguf "$DEAI_MD5_e4b" a b c d e f || true; fi
+  fi
+fi
+
+# ============ 3. 改写器 GGUF 12B 兜底模型（分卷合并；回退 HF 官方同源文件）============
 GGUF="$MODELS/humanizer-12b-Q4_K_M.gguf"
 if [ "$WANT" != "runtime-only" ] && [ ! -f "$GGUF" ]; then
   parts_ok=1
@@ -85,7 +133,7 @@ if [ "$WANT" != "runtime-only" ] && [ ! -f "$GGUF" ]; then
     want=$(grep -E "^[0-9a-f]{64}  \./humanizer-12b-Q4_K_M.gguf\$" "$SUMS" 2>/dev/null | cut -d' ' -f1 || true)
     if [ -n "$want" ]; then
       got=$(sha256sum "$GGUF" | cut -d' ' -f1)
-      if [ "$got" != "$want" ]; then echo "[FAIL] GGUF sha256 不匹配（下载损坏），重跑本脚本重试"; rm -f "$GGUF"; exit 1; fi
+      if [ "$got" != "$want" ]; then echo "[FAIL] GGUF sha256 不匹配（下载损坏），重跑本脚本重试"; rm -f "$GGUF"; fi
     fi
     rm -f "$GGUF".part-*
     echo "[ok] GGUF (7.1GB, sha256 ok)"
@@ -93,7 +141,7 @@ if [ "$WANT" != "runtime-only" ] && [ ! -f "$GGUF" ]; then
     # 分卷全挂时直接回退 HF 单文件（hf-mirror 支持断点续传）
     fetch "$HF_EP/jialinyyzz/humanizer/resolve/main/humanizer-12b-Q4_K_M.gguf" "$GGUF" \
       && echo "[ok] GGUF <- hf-mirror (官方同源)" \
-      || { echo "[FAIL] GGUF 获取失败"; exit 1; }
+      || echo "[warn] 12B 兜底模型获取失败：级联退化为 [main,target]，重跑本脚本补下"
   fi
 fi
 

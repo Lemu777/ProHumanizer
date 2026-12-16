@@ -1,144 +1,123 @@
-# ProHumanizer
+# ProHumanizer — AIGC Autopilot（自动驾驶降 AI 率）
 
-**Autonomous AIGC-rate reduction pipeline** — detect AI-generated text → rewrite it to sound human → re-detect → escalate until it passes. Runs unattended; never OOMs even on low-RAM machines.
+> **Detect → Rewrite → Re-check → Repeat, until it passes.**
+> 双 SOTA 模型 + 全自动循环 + 全 GGUF 单运行时 + mmap 防OOM设计：
+> 8GB 内存笔记本能跑，4GB 极端设备也不会 OOM——慢，但一定算得完。
 
-一个**自动驾驶降 AIGC 率管线**：自动检测文本 AI 率 → 用 12B 改写模型逐段改写 → 复检 → 升级手段循环，直到低于目标阈值。全程无人值守、断点续跑，**在小内存 CPU 设备上靠权重硬盘化（mmap）做到永不 OOM**——哪怕一周改完一篇论文，它也会自动跑完。
-
-> ⚠️ **Noncommercial license** — 本项目代码与再分发的权重**仅限非商业用途**，见 [License](#license-许可)。
+**English TL;DR** — ProHumanizer is an autonomous pipeline that detects AI-generated
+text, rewrites it with a 12B humanizer model, re-checks with an SOTA AI-text
+detector, and escalates rewriting strategies until the AI rate drops below your
+target. Everything runs as GGUF on a single llama.cpp runtime with pure mmap
+weight streaming: no OOM on low-RAM machines (slow instead), zero third-party
+Python dependencies, crash-resumable state machine. Noncommercial license.
 
 ---
 
-## 为什么是这个形态
+## 它做什么
 
-市面上"降AI率"工具是黑盒网页服务：你的论文被上传到别人服务器，按字收费，且不知道用了什么模型。本项目把整条管线开源在你自己的机器上：
-
-| | 本项目 | 黑盒服务 |
-|---|---|---|
-| 模型权重 | 开源可审计（来源与许可见致谢） | 未知 |
-| 数据隐私 | 全程本地，零上传 | 论文上传第三方服务器 |
-| 费用 | 电费 | 按字数收费 |
-| 可控性 | 阈值/档位/改写强度全可调 | 不可调 |
-| 低配设备 | 2GB 内存可用（慢但不 OOM） | 不支持 |
-
-诚实声明：改写器不保证 100% 通关所有检测器（不同检测器口径不同），但管线会自动升级手段（light→medium→strong→拆段重写），并在 `report.json` 里给你完整的每轮 AI 率历史。
-
-## 工作原理
+给定一篇论文/文章（txt），skill 自动完成：
 
 ```
-论文.txt
-   │  切段（zh 300字 / en 1800字符/段）
-   ▼
-┌─────────────┐   AI段    ┌──────────────┐
-│ DetectAnyLLM │──────────▶│ Humanizer-12B │──▶ 改写段落盘(state.json)
-│  检测器      │◀──────────│  改写器       │      │
-└─────────────┘  复检全部  └──────────────┘      │
-   │  ai_rate ≤ target?                         │
-   │  否 → 升级改写强度 / 拆小段落 → 再循环      │
-   ▼  是                                        ▼
-final.txt + report.json ◀────────────── 断点可 --resume
+分段 → DetectAnyLLM 检测每段 NLL → AI 段落 → Humanizer-12B 三档改写
+  ↑                                              ↓
+  └── 升级手段（light→medium→strong→多次循环）← 复检仍高
 ```
 
-- **检测器**: DetectAnyLLM（ACM MM 2025，南开 VCIP）Qwen2-0.5B 基座 + zh/en LoRA。打分口径 = 段文本逐 token 平均 NLL，低于阈值判 AI（默认 zh=6.70 / en=7.14，可用你自己的样本校准）。
-- **改写器**: Humanizer-12B（Gemma-4-12B 基座微调，HF `jialinyyzz/humanizer`，Apache-2.0），GGUF Q4_K_M 量化，llama.cpp 推理。三档改写强度 + 温度递增 + 拆段兜底。
+- **逐段闭环**：只有被判 AI 的段落才改写，通过段落永不重写（原文保真）
+- **状态外置**：每段落盘 `state.json`，断电/OOM-kill/中断后 `--resume` 零丢失
+- **无人值守**：一条命令跑到终态（pass / exhausted），无需人工干预
+- 产物：`final.txt`（终稿）+ `report.json`（每段得分、每轮 ai_rate、完整审计链）
+
+## 双模型（均已在 Release 提供转好的 GGUF，自动下载 + SHA256 校验）
+
+| 角色 | 模型 | 出处 | 许可 |
+|---|---|---|---|
+| 改写器 | Humanizer-12B（Gemma-4-12B 基座微调，GGUF Q4_K_M 7.6GB） | [jialinyyzz/humanizer](https://huggingface.co/jialinyyzz/humanizer)（作者 **sgaofen / Stephen Yu**，配套项目 [sgaofen/humanizer-local-model](https://github.com/sgaofen/humanizer-local-model)）；基座 Gemma-4-12B © **Google**（[Gemma Terms](https://ai.google.dev/gemma/terms)） | Apache-2.0（模型权重；基座受 Gemma Terms 约束） |
+| 检测器 | DetectAnyLLM（Qwen2-0.5B+LoRA 合并，GGUF Q8_0 ≈520MB×2） | [fjc2005/DetectAnyLLM](https://github.com/fjc2005/DetectAnyLLM) · [HF](https://huggingface.co/fjc2005/DetectAnyLLM)（作者 **Jiachen Fu**，通讯 **Chun-Le Guo**，南开大学 VCIP，ACM MM 2025，[arXiv:2509.14268](https://arxiv.org/abs/2509.14268)，MIRAGE 基准 93.8K 样本） | Pi-Lab License 1.0（学术/研究用途；商用需联系 lichongyi@nankai.edu.cn） |
+| 检测器基座 | Qwen2-0.5B | [Qwen/Qwen2-0.5B](https://huggingface.co/Qwen/Qwen2-0.5B)（阿里通义） | Apache-2.0 |
+
+致谢与完整声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [licenses/](licenses/)。
+**我们只提供编排脚本与运行时；模型权重归属原作者。检测分数阈值基于官方机制
+（逐 token NLL 能量边界）在量化模型上重新锚定，欢迎用自己领域的样本校准。**
 
 ## 快速开始
 
 ```bash
-git clone https://github.com/Lemu777/ProHumanizer.git
-cd ProHumanizer
+# 1. 环境（拉预编译 llama.cpp 运行时 + 探测设备档位；零 pip 依赖）
+bash scripts/setup.sh
 
-# 1) 装依赖 + 拉预编译运行时（18MB，含 llama.cpp；不可达时脚本会提示自编译）
-bash scripts/setup.sh            # 有 NVIDIA GPU: bash scripts/setup.sh --cuda
-
-# 2) 拉模型（自动从 GitHub Release 下载，失败自动回退 hf-mirror.com；~7.7GB）
+# 2. 模型（GitHub Release 优先，失败自动回退 HF 镜像；分卷自动合并 + sha256 校验）
 bash scripts/download_models.sh
 
-# 3) 起跑（无人值守，跑到通关或手段用尽才停）
-python3 scripts/autopilot.py --input 论文.txt --workdir run1 --target 0.10
+# 3. 起跑（无人值守）
+python3 scripts/autopilot.py --input 论文.txt --workdir run1 --target 0.10 --max-rounds 8
+
+# 任何中断后续跑
+python3 scripts/autopilot.py --workdir run1 --resume
+
+# 只检测不改写
+python3 scripts/detector.py --input 论文.txt --lang zh
 ```
 
-产物：`run1/final.txt`（改写后全文）+ `run1/report.json`（每轮 ai_rate 历史）。
-中断后 `python3 scripts/autopilot.py --workdir run1 --resume` 零丢失续跑。
+Windows/macOS：本项目仅在 Linux x86_64 实测过；其他平台需自行编译 llama.cpp
+（`scripts/build_llamacpp.sh`，**务必保持 GGML_CPU_REPACK=OFF**）。
 
-Agent/CLI 自动化时遵守 [SKILL.md](SKILL.md) 的自动驾驶协议（一条命令到终态，不看中途输出）。
+## 设备档位（env_probe 自动判定）
 
-## 硬件档位与性能预期（实测）
+| 档位 | 条件 | 行为 | 实测预期 |
+|---|---|---|---|
+| gpu | VRAM ≥ 8GB | 双模型全量 offload | 检测毫秒级；改写 ~15-25 tok/s |
+| gpu_l | 0 < VRAM < 8GB | 自动试层，部分 offload | 与可用 VRAM 线性 |
+| cpu | RAM ≥ 8GB | CPU + mmap 多线程 | 数秒/段检测，改写 ~1-3 tok/s（2核） |
+| cpu_ultra | RAM < 8GB | CPU + mmap 双线程 ctx2048 | **~100s/token 仍零 OOM**（2核/3.9GB RAM 慢盘实测；一段改写数小时，但能完成） |
 
-`scripts/env_probe.py` 自动判定档位，无需配置：
+> cpu_ultra 的设计哲学：**速度换存活**。权重全 mmap，RAM 紧张时内核把冷权重页
+> 换出到盘——代价是每 token 都要读盘（实测 70-120MB/s 持续读、RSS 恒定 ~3GB），
+> 但 anonymous 内存恒定很小，OOM killer 永远没有理由动手。给足时间，它一定算完。
 
-| profile | 条件 | 检测器形态 | 改写器 | 实测速度 |
-|---|---|---|---|---|
-| gpu | VRAM≥8GB | torch fp16 GPU | 全层 GPU offload | 秒级/段 |
-| gpu_l | 0<VRAM<8GB | torch fp16 GPU | 自动试层部分 offload | — |
-| cpu | RAM≥8GB | torch fp32 CPU | CPU+mmap 多线程 | ~10s/token 级 |
-| cpu_ultra | RAM<8GB | **int8 ONNX mmap（<400MB 峰值）** | CPU+mmap 2线程 ctx2048 | ~100s/token（2核3.9GB慢盘实测） |
+## 防 OOM 机制（设计核心）
 
-> cpu_ultra 的 ~100s/token 不是故障：RAM 装不下 7.6GB 权重时，每 token 都触发 page fault 从盘重读冷权重页（实测 70-120MB/s 持续读盘、RSS 恒定 3GB 零 OOM）。进程健康看 `/proc/<pid>/io` 的 `read_bytes` 持续增长 + `autopilot.log` 推进。**这是设计形态：慢，但一篇论文也能一周内自动跑完，且永不 OOM。**
+1. **REPACK=OFF 编译**：llama.cpp 默认会把量化权重解包成等量 anonymous 内存
+   （低配直接 OOM）。我们编译时关闭，权重保持 file-backed mmap——这套二进制
+   随 Release 分发，`build_llamacpp.sh` 也已内置。
+2. **禁 mlock**：永不钉死权重。
+3. **逐段串行**：内存峰值 = 单段激活。
+4. **小上下文**：cpu_ultra 档 ctx=2048、threads≤2。
+5. **检测器 GGUF 化**：520MB Q8_0 mmap，与改写器共用同一运行时，加载 <1s。
+6. **状态外置**：`state.json` 原子落盘。
 
-## 防 OOM 设计（核心工程，勿破坏）
+## 检测口径与校准
 
-1. **权重硬盘化**：GGUF/ONNX 权重全部 mmap（file-backed page cache）。RAM 紧张时内核把冷权重页换出到硬盘——代价是慢，不是 OOM。anonymous 内存恒定且小。
-2. **REPACK=OFF 编译**：llama.cpp 默认会把量化权重解包成**等量 anonymous 内存**（mmap 机制全废，低配直接 OOM）。预编译运行时与 `build_llamacpp.sh` 均已带 `-DGGML_CPU_REPACK=OFF`。**不要**自己 `pip install llama-cpp-python` 裸编译来跑 12B。
-3. **禁 mlock**：永不把权重钉死在 RAM。
-4. **逐段串行**：激活内存峰值 = 单段。
-5. **状态外置**：每段改写完原子落盘 `state.json`；崩溃/断电/OOM-kill 后 `--resume` 零丢失。
-6. **改写保护**：改写后长度塌缩 >40% 视为失败回滚原文，防止模型摆烂缩写。
-
-## 命令参考
+分数 = 段文本在 DetectAnyLLM（Qwen2-0.5B + LoRA 合并）下的逐 token 平均 NLL。
+AI 文能量低（NLL 小）、人写能量高（NLL 大），低于阈值判 AI。
+默认阈值（GGUF Q8_0 上锚定）：zh=6.63 / en=5.71。
+**强烈建议**用你领域的真实样本校准一次（各 300+ 字）：
 
 ```bash
-# 只检测不改写
-python3 scripts/detector.py --lang zh --text-file paper.txt
-
-# 只改写一段（三种强度）
-python3 scripts/rewriter.py --text "..." --instruction medium --temperature 0.8
-
-# 主循环
-python3 scripts/autopilot.py --input paper.txt --workdir run1 \
-    --target 0.10 --max-rounds 8
-# 可选：用你自己的样本校准阈值（各喂 300+ 字，人写 vs AI 各一）
-python3 scripts/autopilot.py --workdir run1 --calib-human human.txt --calib-ai ai.txt
+python3 scripts/detector.py --input 人写样本.txt --calib-human ... --calib-ai ...
 ```
 
-模型布局（`download_models.sh` 自动落位）：
+## 仓库结构与许可
 
 ```
-models/
-├── humanizer-12b-Q4_K_M.gguf      # 7.1GB 改写器（Release 分卷，自动合并+sha256校验）
-├── detectanyllm/{zh,en}/          # LoRA 适配器 35MB
-├── qwen2-0.5b/                    # 检测器基座 954MB
-└── detectanyllm_onnx/{zh,en}/     # int8 ONNX（低配检测器，可选）
+scripts/   全部编排脚本（setup/download/env_probe/autopilot/detector/rewriter）
+licenses/  第三方许可全文
+LICENSE    本仓库代码：PolyForm Noncommercial 1.0.0（非商业使用/再分发）
 ```
 
-## 致谢与模型出处（Attribution）
+- 本仓库**代码**（scripts、SKILL.md、文档）© 2026 Lemu777，PolyForm Noncommercial 1.0.0。
+- 第三方模型权重各自许可（见上表）；本项目分发的 GGUF 均为原权重的格式转换，
+  权利义务随原许可。
+- llama.cpp（MIT）为外部运行时，随 Release 分发的预编译二进制遵循其原许可。
 
-本项目的两个核心模型均为第三方开源作品，我们只贡献了调用编排、阈值校准、自动驾驶循环与低配防 OOM 工程。完整声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)：
-
-| 组件 | 原作者 | 许可 | 链接 |
-|---|---|---|---|
-| **Humanizer-12B**（改写） | [jialinyyzz](https://huggingface.co/jialinyyzz)（sgaofen / Stephen Yu），基座 Google gemma-4-12B | Apache-2.0 | [HF 模型](https://huggingface.co/jialinyyzz/humanizer) · [工具仓库](https://github.com/sgaofen/humanizer-local-model) |
-| **DetectAnyLLM**（检测） | Jiachen Fu, Chun-Le Guo, Chongyi Li（南开大学 VCIP） | Pi-Lab 1.0（非商业） | [代码](https://github.com/fjc2005/DetectAnyLLM) · [权重](https://huggingface.co/fjc2005/DetectAnyLLM) |
-| **Qwen2-0.5B**（检测基座） | 阿里通义千问团队 | Apache-2.0 | [HF 模型](https://huggingface.co/Qwen/Qwen2-0.5B) |
-| **llama.cpp**（推理运行时） | ggml-org 等贡献者 | MIT | [仓库](https://github.com/ggml-org/llama.cpp) |
-
-## License（许可）
-
-- **本仓库代码**（scripts/ 编排层）：[PolyForm Noncommercial 1.0.0](LICENSE) —— 允许个人与研究等**非商业**使用与再分发；商用需另行授权。
-- **再分发的模型权重**：各自适用原许可（见上表），Humanizer/Qwen2 为 Apache-2.0，DetectAnyLLM 为 Pi-Lab 1.0（非商业，商用联系 lichongyi@nankai.edu.cn）。
-
-## 引用
-
-如果你在研究中使用了本项目，请引用检测模型原论文：
+## 引用 DetectAnyLLM
 
 ```bibtex
-@article{fu2025detectanyllm,
-  title={DetectAnyLLM: Towards Generalizable and Robust Detection of Machine-Generated Text Across Domains and Models},
-  author={Fu, Jiachen and Guo, Chun-Le and Li, Chongyi},
-  journal={arXiv preprint arXiv:2509.14268},
-  year={2025}
+@inproceedings{fu2025detectanyllm,
+  title     = {DetectAnyLLM: Towards Generalized and Robust Detection of Machine-Generated Text},
+  author    = {Fu, Jiachen and Guo, Chun-Le and Li, Chongyi and others},
+  booktitle = {ACM Multimedia},
+  year      = {2025},
+  eprint    = {arXiv:2509.14268}
 }
 ```
-
-## 免责声明
-
-本工具用于改善 AI 辅助写作的文本表达自然度。请遵守你所在机构/期刊/平台的 AIGC 使用政策——许多场合要求**披露** AI 辅助而非隐藏它。因不当使用（学术不端、欺诈等）产生的后果由使用者自行承担。

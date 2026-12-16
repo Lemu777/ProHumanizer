@@ -17,7 +17,7 @@ cd "$SRC"
   -DGGML_CPU_REPACK=OFF \
   -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_CURL=OFF \
   -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target llama-completion llama -j"${JOBS:-2}"
+cmake --build build --target llama-completion llama-perplexity llama -j"${JOBS:-2}"
 mkdir -p "$SKILL/thirdparty/bin" "$SKILL/thirdparty/lib"
 cp -f build/bin/llama-completion "$SKILL/thirdparty/bin/" 2>/dev/null || \
   cp -f build/bin/llama-cli "$SKILL/thirdparty/bin/llama-completion"

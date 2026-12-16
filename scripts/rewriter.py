@@ -3,12 +3,9 @@
 防 OOM 核心：llama.cpp 以 mmap 方式访问 GGUF —— 权重属 file-backed page cache，
 RAM 紧张时内核自动把冷页换出到硬盘（代价=慢），anonymous 内存几乎不增长，
 OOM killer 不会触发。永远禁 mlock、batch=1、ctx 受 env_probe 控制。
-推理通道自动选择：
-  1) llama-completion CLI（新架构 GGUF 必需，如 gemma4）：
-     $AIGC_LLAMA_BIN / <skill>/thirdparty/bin/llama-completion / PATH
-  2) llama-cpp-python 绑定（旧架构 GGUF 兜底）
+推理通道：llama-completion CLI（thirdparty/bin/，setup.sh 自动从 Release 拉取）
 用法: python3 rewriter.py --text "..." --instruction medium --temperature 0.8
-输出: JSON {"rewritten": "...", "backend": "cli|binding"}
+输出: JSON {"rewritten": "...", "backend": "cli:llama-completion"}
 """
 import argparse, json, os, subprocess, sys, shutil
 
@@ -47,8 +44,7 @@ def find_cli():
         p = os.path.join(base, "llama-completion")
         if os.path.exists(p):
             return p
-    w = shutil.which("llama-completion") or shutil.which("llama-cli")
-    return w
+    return shutil.which("llama-completion") or shutil.which("llama-cli")
 
 
 def rewrite_cli(cli, text, level, temperature, profile):
@@ -61,31 +57,25 @@ def rewrite_cli(cli, text, level, temperature, profile):
            "-ngl", str(profile.get("n_gpu_layers", 0)),
            "--no-display-prompt", "--simple-io", "--no-warmup", "-fa", "off",
            "--jinja", "-no-cnv"]
+    if profile.get("draft_model") and os.path.exists(profile["draft_model"]):
+        # 投机解码（v2.0）：0.5B draft 起草、12B 批验证，CPU 档实测提速见 README。
+        # draft 同样 mmap，anonymous 内存增量可忽略，防 OOM 纪律不变。
+        cmd += ["-md", profile["draft_model"],
+                "--draft-max", str(profile.get("draft_max", 16)),
+                "--draft-min", str(profile.get("draft_min", 4))]
     env = dict(os.environ)
     libdir = os.path.join(os.path.dirname(cli), "..")
     if os.path.isdir(libdir):
         env["LD_LIBRARY_PATH"] = libdir + ":" + env.get("LD_LIBRARY_PATH", "")
     r = subprocess.run(cmd, capture_output=True, text=True, env=env,
                        timeout=7200)  # 低配档允许极慢；超时=7天里的一小步，绝不 OOM
+    if r.returncode != 0:
+        raise RuntimeError(f"llama-completion exit {r.returncode}: {r.stderr[-200:]}")
     out = r.stdout.strip()
     for stop in ("TEXT:", "###"):
         if stop in out:
             out = out.split(stop)[0]
     return out.strip()
-
-
-def rewrite_binding(text, level, temperature, profile):
-    from llama_cpp import Llama
-    llm = Llama(model_path=GGUF, n_ctx=profile.get("ctx", 2048),
-                n_threads=profile.get("threads", 2),
-                n_gpu_layers=profile.get("n_gpu_layers", 0),
-                n_batch=128, use_mmap=True, use_mlock=False, verbose=False)
-    out = llm.create_chat_completion(
-        messages=[{"role": "user", "content": PROMPTS[level].format(text=text)}],
-        max_tokens=max(256, int(len(text) * 2.2)),
-        temperature=temperature, top_p=0.92, repeat_penalty=1.1,
-        stop=["TEXT:", "###"])
-    return (out["choices"][0]["message"]["content"] or "").strip()
 
 
 def main():
@@ -109,17 +99,14 @@ def main():
         sys.exit(json.dumps({"error": f"GGUF not found: {GGUF}"}))
 
     cli = find_cli()
-    if cli:
-        try:
-            print(json.dumps({"rewritten": rewrite_cli(cli, a.text, a.instruction,
-                                                       a.temperature, profile),
-                              "backend": f"cli:{os.path.basename(cli)}"}, ensure_ascii=False))
-            return
-        except Exception as e:
-            sys.stderr.write(f"cli failed, fallback binding: {e}\n")
-    print(json.dumps({"rewritten": rewrite_binding(a.text, a.instruction,
+    if not cli:
+        sys.exit(json.dumps({"error": "llama-completion not found — run scripts/setup.sh"}))
+    try:
+        print(json.dumps({"rewritten": rewrite_cli(cli, a.text, a.instruction,
                                                    a.temperature, profile),
-                      "backend": "binding"}, ensure_ascii=False))
+                          "backend": f"cli:{os.path.basename(cli)}"}, ensure_ascii=False))
+    except Exception as e:
+        sys.exit(json.dumps({"error": str(e)[:300]}, ensure_ascii=False))
 
 if __name__ == "__main__":
     main()

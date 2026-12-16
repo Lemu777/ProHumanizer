@@ -112,25 +112,14 @@ if [ "$WANT" != "runtime-only" ] && [ ! -f "$BASE/model.safetensors" ]; then
   fi
 fi
 
-# ============ 4. DetectAnyLLM LoRA 适配器（仅 Release）============
-LORA="$MODELS/detectanyllm"
-if [ "$WANT" != "runtime-only" ] && [ ! -f "$LORA/zh/adapter_model.safetensors" ]; then
-  if fetch "$REL_URL/detectanyllm-lora-zh-en.tar.gz" "$MODELS/detectanyllm-lora-zh-en.tar.gz"; then
-    tar -xzf "$MODELS/detectanyllm-lora-zh-en.tar.gz" -C "$MODELS" && rm -f "$MODELS/detectanyllm-lora-zh-en.tar.gz"
-    echo "[ok] detectanyllm LoRA (Release)"
+# ============ 5. DetectAnyLLM 检测器 GGUF Q8_0（仅 Release）============
+DET="$MODELS/detectanyllm_gguf"
+if [ "$WANT" != "runtime-only" ] && [ ! -f "$DET/detector-zh.q8_0.gguf" ]; then
+  if fetch "$REL_URL/detectanyllm-gguf-q8.tar.gz" "$MODELS/detectanyllm-gguf-q8.tar.gz"; then
+    tar -xzf "$MODELS/detectanyllm-gguf-q8.tar.gz" -C "$MODELS" && rm -f "$MODELS/detectanyllm-gguf-q8.tar.gz"
+    echo "[ok] detector GGUF Q8_0 (Release)"
   else
-    echo "[FAIL] LoRA 下载失败：稍后重跑，或从 github.com/fjc2005/DetectAnyLLM 手动获取"; exit 1
-  fi
-fi
-
-# ============ 5. int8 ONNX 检测器（仅 Release；缺失可本地转换）============
-ONNX="$MODELS/detectanyllm_onnx"
-if [ "$WANT" != "runtime-only" ] && [ ! -f "$ONNX/zh/model_int8.onnx" ]; then
-  if fetch "$REL_URL/detector-onnx-int8.tar.gz" "$MODELS/detector-onnx-int8.tar.gz"; then
-    tar -xzf "$MODELS/detector-onnx-int8.tar.gz" -C "$MODELS" && rm -f "$MODELS/detector-onnx-int8.tar.gz"
-    echo "[ok] detector ONNX int8 (Release)"
-  else
-    echo "[warn] ONNX 下载失败：可本地转换 -> python3 scripts/prepare_detector.py"
+    echo "[warn] 检测器 GGUF 下载失败：稍后重跑（或从官方源自行合并 LoRA，见 THIRD_PARTY_NOTICES.md）"
   fi
 fi
 

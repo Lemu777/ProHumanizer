@@ -69,7 +69,7 @@ Windows/macOS：本项目仅在 Linux x86_64 实测过；其他平台需自行�
 | gpu | VRAM ≥ 8GB | 双模型全量 offload | 检测毫秒级；改写 ~15-25 tok/s |
 | gpu_l | 0 < VRAM < 8GB | 自动试层，部分 offload | 与可用 VRAM 线性 |
 | cpu | RAM ≥ 8GB | CPU + mmap 多线程 | 数秒/段检测，改写 ~1-3 tok/s（2核） |
-| cpu_ultra | RAM < 8GB | CPU + mmap 双线程 ctx2048 | **~100s/token 仍零 OOM**（2核/3.9GB RAM 慢盘实测；一段改写数小时，但能完成） |
+| cpu_ultra | RAM < 8GB | CPU + mmap 双线程 ctx2048 | **~60s/token 已贴盘读理论下限，零 OOM**（2核/3.9GB RAM 慢盘实测；一段改写数小时，但能完成） |
 
 > cpu_ultra 的设计哲学：**速度换存活**。权重全 mmap，RAM 紧张时内核把冷权重页
 > 换出到盘——代价是每 token 都要读盘（实测 70-120MB/s 持续读、RSS 恒定 ~3GB），

@@ -15,11 +15,21 @@ cd "$SRC"
 # REPACK=ON 分配 5GB 失败；OFF 后纯 mmap 成功，RSS≈3GB。
 [ -d build ] || cmake -B build -DGGML_CUDA=OFF -DBUILD_SHARED_LIBS=ON \
   -DGGML_CPU_REPACK=OFF \
-  -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_CURL=OFF \
+  -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=ON -DLLAMA_CURL=OFF \
   -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target llama-completion llama-perplexity llama -j"${JOBS:-2}"
+# 已有 build 目录但缺 server 时重配一次
+[ -f build/bin/llama-server ] || [ -d build ] && cmake -B build -DGGML_CUDA=OFF \
+  -DBUILD_SHARED_LIBS=ON -DGGML_CPU_REPACK=OFF -DLLAMA_BUILD_TESTS=OFF \
+  -DLLAMA_BUILD_SERVER=ON -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release >/dev/null
+cmake --build build --target llama-completion llama-perplexity llama-server llama -j"${JOBS:-2}"
 mkdir -p "$SKILL/thirdparty/bin" "$SKILL/thirdparty/lib"
 cp -f build/bin/llama-completion "$SKILL/thirdparty/bin/" 2>/dev/null || \
   cp -f build/bin/llama-cli "$SKILL/thirdparty/bin/llama-completion"
-cp -f build/bin/libllama.so build/bin/libggml*.so* "$SKILL/thirdparty/bin/" 2>/dev/null || true
+[ -f build/bin/llama-perplexity ] && cp -f build/bin/llama-perplexity "$SKILL/thirdparty/bin/"
+[ -f build/bin/llama-server ] && cp -f build/bin/llama-server "$SKILL/thirdparty/bin/"
+cp -f build/bin/libllama*.so* build/bin/libggml*.so* "$SKILL/thirdparty/bin/" 2>/dev/null || true
+# llama-nll：段级 NLL 打分工具（我们自己的源码，随本仓库分发）
+g++ -O3 -std=c++17 -I "$SRC/include" -I "$SRC/ggml/include" \
+  "$HERE/nll.cpp" -L "$SRC/build/bin" -lllama \
+  -Wl,-rpath,'$ORIGIN' -o "$SKILL/thirdparty/bin/llama-nll"
 echo BINARY_OK "$SKILL/thirdparty/bin/llama-completion"

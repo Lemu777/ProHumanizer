@@ -73,8 +73,9 @@ NLL 低于阈值 → 判 AI。默认阈值 zh=6.63 / en=5.71（GGUF Q8_0 锚定�
 量化/基座不同阈值会漂移，**强烈建议**用 `--calib-human/--calib-ai` 各喂 300+ 字真实样本校准一次（写入 models/calib.json 自动生效）；
 `ai_rate` = 被判 AI 的段落占比。整篇通关条件：`ai_rate ≤ target`。
 
-## 投机解码（cpu/cpu_l 档，v2.0 实测后启用）
-draft 模型必须与改写器**同词表**（llama.cpp 要求 vocab 兼容）：Humanizer-12B 是 Gemma4 词表，
-draft 用 Gemma 家族小模型（如 gemma-3-1b 转 GGUF），**不能**用 Qwen 系。参数经 `profile.json`
-的 `draft_model/draft_max/draft_min` 下发（rewriter.py 自动透传 `--model-draft`）。draft 同样 mmap，
-anonymous 内存增量可忽略，防 OOM 纪律不变。
+## 投机解码（cpu/gpu 档可选）
+draft 模型必须与改写器**同词表**（Gemma 家族小模型，如 gemma-3-1b-it 转 GGUF；Qwen 系不行）。
+llama-completion 不支持 draft，rewriter.py 检测到 `profile.draft_model` 时自动切换
+llama-server HTTP 路径（-fa on + KV q8_0，KV 匿名内存减半）。
+**仅建议 RAM≥权重的档位**：mmap 换页场景每步仍要读 target 全部权重，draft 徒增盘读是负优化
+（cpu_ultra 档实测已贴盘读理论下限 ~60s/token，投机解码无收益）；cpu/gpu 档理论 2-3x，需对应硬件实测。

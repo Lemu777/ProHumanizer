@@ -63,13 +63,20 @@ def main():
     else:
         profile = "cpu_ultra"; ngpu = 0; det_dev = "cpu"
 
+    draft = os.path.join(models_dir, "gemma-3-1b-it-Q4_K_M.gguf")
     p = {
         "profile": profile, "gpu": gpu, "ram_gb": round(ram, 1),
         "disk_free_gb": round(free, 1), "cpu_cores": ncpu,
         "n_gpu_layers": ngpu, "detector_device": det_dev,
         "threads": ncpu if profile == "cpu" else min(2, ncpu),
         "ctx": 4096 if profile != "cpu_ultra" else 2048,
+        "detector_ctx": 2048 if profile != "cpu_ultra" else 1024,
         "gguf_ok": has_gguf,
+        "gguf": gguf if has_gguf else None,
+        # 投机解码仅在 RAM≥权重 档位有收益；draft 与 target 必须同词表（Gemma 家族）
+        "draft_model": draft if (has_gguf and os.path.exists(draft)
+                                 and profile in ("cpu", "gpu")) else None,
+        "draft_max": 16, "draft_min": 4,
         "batch": "seq",  # 永远逐段串行，这是防 OOM 的第一原则
     }
     print(json.dumps(p, ensure_ascii=False, indent=1))

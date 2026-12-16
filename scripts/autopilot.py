@@ -28,12 +28,62 @@ def log(msg):
     print(line, file=sys.stderr)
 
 
-def sh_json(cmd):
-    r = subprocess.run(cmd, capture_output=True, text=True)
+def sh_json(cmd, env=None):
+    r = subprocess.run(cmd, capture_output=True, text=True,
+                       env=dict(os.environ, **(env or {})))
     try:
         return json.loads(r.stdout)
     except Exception:
         return {"error": r.stderr[-500:] or r.stdout[-500:]}
+
+
+# ---------- 投机解码 server（会话级常驻；仅 RAM≥权重 档位有收益）----------
+def start_draft_server(profile):
+    import time, urllib.request
+    if profile.get("profile") in ("cpu_ultra", "gpu_l"):
+        return None  # mmap 换页态每步仍读 target 全部权重，draft 徒增盘读（实测已贴 IO 下限）
+    if not (profile.get("draft_model") and os.path.exists(profile["draft_model"])):
+        return None
+    server = os.path.join(SKILL, "thirdparty", "bin", "llama-server")
+    if not os.path.exists(server):
+        log("draft_model 配置了但 llama-server 不存在，回退普通路径")
+        return None
+    import socket
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+    env = dict(os.environ)
+    env["LD_LIBRARY_PATH"] = os.path.dirname(server) + ":" + env.get("LD_LIBRARY_PATH", "")
+    cmd = [server, "-m", profile.get("gguf") or os.path.join(profile.get("models_dir", "models"),
+            "humanizer-12b-Q4_K_M.gguf"), "--port", str(port),
+           "-c", str(profile.get("ctx", 2048)), "-t", str(profile.get("threads", 2)),
+           "-ngl", str(profile.get("n_gpu_layers", 0)),
+           "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0",
+           "-md", profile["draft_model"],
+           "--draft-max", str(profile.get("draft_max", 16)),
+           "--draft-min", str(profile.get("draft_min", 4)),
+           "-ngld", str(profile.get("n_gpu_layers", 0)),
+           "--no-webui", "-fit", "off"]
+    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+    for _ in range(600):  # mmap 慢盘启动可到数分钟
+        time.sleep(1)
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as r:
+                if b"ok" in r.read():
+                    log(f"draft server ready on :{port}")
+                    return {"proc": proc, "port": port}
+        except Exception:
+            if proc.poll() is not None:
+                log("draft server 启动失败，回退普通路径"); return None
+    proc.terminate()
+    return None
+
+
+def stop_draft_server(sess):
+    if sess:
+        sess["proc"].terminate()
+        try:
+            sess["proc"].wait(timeout=10)
+        except Exception:
+            sess["proc"].kill()
 
 
 # ---------- 切分 ----------
@@ -98,11 +148,12 @@ def run_detect(st, segs=None):
 
 
 # ---------- 改写 ----------
-def rewrite_one(st, s, level, temp):
+def rewrite_one(st, s, level, temp, srv=None):
     pf = os.path.join(st["workdir"], "profile.json")
+    env = {"AIGC_LLAMA_SERVER": f"http://127.0.0.1:{srv['port']}"} if srv else None
     out = sh_json([sys.executable, os.path.join(HERE, "rewriter.py"),
                    "--text", s["cur"], "--instruction", level,
-                   "--temperature", str(temp), "--profile-file", pf])
+                   "--temperature", str(temp), "--profile-file", pf], env=env)
     new = out.get("rewritten", "")
     if not new or out.get("error"):
         raise RuntimeError(f"rewriter failed: {str(out.get('error'))[:200]}")
@@ -113,7 +164,7 @@ def rewrite_one(st, s, level, temp):
 
 
 # ---------- 主循环 ----------
-def autopilot(st):
+def autopilot(st, srv=None):
     st["status"] = "running"
     save_state(st["workdir"], st)
     level_seq = ["medium", "strong", "strong"]
@@ -141,7 +192,7 @@ def autopilot(st):
                     for sub in subs:
                         sc = dict(s); sc["cur"] = sub["text"]; sc["tries"] = 0
                         try:
-                            sc["cur"] = rewrite_one(st, sc, "strong", 1.0)
+                            sc["cur"] = rewrite_one(st, sc, "strong", 1.0, srv=srv)
                         except Exception as e:
                             log(f"seg{s['id']} sub{sub['id']} fallback: {e}")
                         rewritten.append(sc["cur"])
@@ -153,7 +204,7 @@ def autopilot(st):
                     continue
             try:
                 old = s["cur"]
-                s["cur"] = rewrite_one(st, s, level, temp)
+                s["cur"] = rewrite_one(st, s, level, temp, srv=srv)
                 s["tries"] = tries + 1
                 log(f"seg{s['id']} [{i+1}/{len(flagged)}] {level} t={temp} ok")
             except Exception as e:
@@ -244,8 +295,13 @@ def main():
                               "ts": time.time()})
         save_state(a.workdir, st)
 
-    autopilot(st)
-    finalize(st)
+    srv = None
+    try:
+        srv = start_draft_server(st.get("profile") or {})  # fresh/resume 统一走这里
+        autopilot(st, srv)
+        finalize(st)
+    finally:
+        stop_draft_server(srv)  # 进程被杀时 server 由 OS 回收；正常退出则显式停
 
 
 if __name__ == "__main__":

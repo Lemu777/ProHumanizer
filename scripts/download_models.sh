@@ -16,7 +16,7 @@ SKILL="$(cd "$HERE/.." && pwd)"
 MODELS="$SKILL/models"
 REPO="${PROHUMANIZER_REPO:-Lemu777/ProHumanizer}"
 HF_EP="${HF_ENDPOINT:-https://hf-mirror.com}"
-WANT="${1:-all}"
+WANT="${1:-all}"; WANT="${WANT#--}"  # 归一化：--runtime-only 与 runtime-only 等价
 
 mkdir -p "$MODELS"
 
@@ -60,8 +60,9 @@ ok_or_fetch() { # ok_or_fetch <file> <sha-key> <release-asset> [hf-url]
 RUNTIME="$SKILL/thirdparty/runtime-linux-x86_64.tar.gz"
 if [ "$WANT" != "models-only" ] && [ ! -x "$SKILL/thirdparty/bin/llama-completion" ]; then
   if fetch "$REL_URL/runtime-linux-x86_64.tar.gz" "$RUNTIME"; then
-    mkdir -p "$SKILL/thirdparty/bin"
-    tar -xzf "$RUNTIME" -C "$SKILL/thirdparty/bin" && rm -f "$RUNTIME"
+    # tar 内条目自带 bin/ 前缀，解到 thirdparty/ 根即可得 thirdparty/bin/*
+    mkdir -p "$SKILL/thirdparty"
+    tar -xzf "$RUNTIME" -C "$SKILL/thirdparty" && rm -f "$RUNTIME"
     chmod +x "$SKILL/thirdparty/bin/"* 2>/dev/null || true
     echo "[ok] runtime -> thirdparty/bin/"
   else

@@ -1,0 +1,8 @@
+.venv/
+.wip/
+models/
+thirdparty/bin/
+thirdparty/build/
+__pycache__/
+*.pyc
+*.log
